@@ -1,82 +1,36 @@
 use ansi_term::{Colour::Fixed, Style};
-use fuzzy_matcher::skim::SkimMatcherV2;
-use fuzzy_matcher::FuzzyMatcher;
 use owo_colors::OwoColorize;
-use shellwords::MismatchedQuotes;
-use std::fs::File;
-use std::io::{self, BufRead};
-use std::path::Path;
 use std::{collections::BTreeMap, path::PathBuf};
 use zellij_tile::prelude::*;
-// use sprintf::sprintf;
+
 #[derive(Default)]
 struct State {
     embedded: bool,
-    input: String,
-    input_cusror_index: usize,
     userspace_configuration: BTreeMap<String, String>,
-    completion_enabled: bool,
-    completion: Vec<String>,
-    completion_match: Option<String>,
-    fz_matcher: SkimMatcherV2,
     current_cwd: Option<PathBuf>,
+    app_command: String,
+    auto_launch: bool,
+    has_launched: bool,
+    all_panes: Vec<PaneInfo>,
 }
 
 impl State {
     fn handle_key_event(&mut self, key: KeyWithModifier) -> bool {
-        let mut should_render = true;
         match key.bare_key {
             BareKey::Enter => {
-                if self.completion_enabled {
-                    if let Some(cmd) = &self.completion_match {
-                        // run completion match
-                        self.run_command(cmd.to_owned());
-                    }
-                } else {
-                    // if completion disable run intput as command
-                    self.run_command(self.input.to_owned());
-                }
-            }
-            BareKey::Backspace => {
-                if self.remove_input_at_index() {
-                    // update fuzzy find result
-                    self.fuzzy_find_completion();
-                }
-                should_render = true;
-            }
-            BareKey::Left => {
-                if self.input_cusror_index > 0 {
-                    self.input_cusror_index -= 1;
-                }
-                should_render = true;
-            }
-            BareKey::Right => {
-                if self.input_cusror_index < self.input.len() {
-                    self.input_cusror_index += 1;
-                }
-                should_render = true;
+                self.launch_app();
+                true
             }
             BareKey::Esc => {
                 self.close();
-                should_render = true;
+                true
             }
             BareKey::Char('c') if key.has_modifiers(&[KeyModifier::Ctrl]) => {
                 self.close();
-                should_render = true;
+                true
             }
-            BareKey::Char('x') if key.has_modifiers(&[KeyModifier::Ctrl]) => {
-                self.completion_enabled = !self.completion_enabled;
-                should_render = true;
-            }
-            BareKey::Char(c) => {
-                if self.insert_input_at_index(c) {
-                    self.fuzzy_find_completion();
-                }
-                should_render = true;
-            }
-            _ => (),
+            _ => false,
         }
-        should_render
     }
 
     /// close current plugins and its hepler pane
@@ -84,166 +38,66 @@ impl State {
         close_plugin_pane(get_plugin_ids().plugin_id);
     }
 
-    fn fuzzy_find_completion(&mut self) {
-        let mut best_score = 0;
-
-        // reset match
-        self.completion_match = None;
-        for l in self.completion.iter() {
-            if let Some(score) = self.fz_matcher.fuzzy_match(l, &self.input) {
-                if score > best_score {
-                    best_score = score;
-                    self.completion_match = Some(l.to_string());
-                }
-            }
-        }
+    /// Check if there are any floating panes (excluding Ghost itself)
+    fn has_floating_panes(&self) -> bool {
+        let my_id = get_plugin_ids().plugin_id;
+        self.all_panes
+            .iter()
+            .any(|p| p.is_floating && p.id != my_id)
     }
 
-    /// remove_input_at_index  removes char at the
-    /// cursor index and update input.
-    /// Returns true if the input has change
-    fn remove_input_at_index(&mut self) -> bool {
-        if self.input.is_empty() {
-            self.input.pop();
-        } else if self.input_cusror_index > 0 && self.input_cusror_index <= self.input.len() {
-            self.input.remove(self.input_cusror_index - 1);
-            // update cursor index
-            self.input_cusror_index -= 1;
+    /// Launch the configured app command or toggle if already running
+    fn launch_or_toggle_app(&mut self) {
+        let my_id = get_plugin_ids().plugin_id;
 
-            return true;
-        } else if self.input_cusror_index == 0 {
-            self.input.remove(0);
+        // If there are floating panes (other than Ghost), hide/minimize them all
+        if self.has_floating_panes() {
+            // Hide all floating panes (this is like minimize)
+            hide_self();
+            return;
         }
-        false
-    }
 
-    /// remove_input_at_index  removes char at the
-    /// cursor index and update input.
-    /// Returns true if the input has change
-    fn insert_input_at_index(&mut self, c: char) -> bool {
-        if self.input.is_empty() {
-            self.input.push(c);
-
-            // update cursor index
-            self.input_cusror_index += 1;
-        } else if self.input_cusror_index > 0 && self.input_cusror_index <= self.input.len() {
-            self.input.insert(self.input_cusror_index, c);
-            // update cursor index
-            self.input_cusror_index += 1;
-
-            return true;
-        } else if self.input_cusror_index == 0 {
-            self.input.insert(0, c);
-            self.input_cusror_index += 1;
-        }
-        false
-    }
-
-    /// print the input prompt
-    fn print_prompt(&self, _rows: usize, _cols: usize) {
-        let mut prompt = " $ ".cyan().bold().to_string();
-        // if not enough space in UI
-        // input prompt
-        if self.completion_enabled {
-            prompt = " > ".cyan().bold().to_string();
-        }
-        if self.input.is_empty() {
-            if self.completion_enabled {
-                println!(
-                    "{} {}{}",
-                    prompt,
-                    "┃".bold().white(),
-                    "Fuzzy find command".dimmed().italic(),
-                );
-            } else {
-                println!(
-                    "{} {}{}",
-                    prompt,
-                    "┃".bold().white(),
-                    "Type command to run".dimmed().italic(),
-                );
-            }
-        } else {
-            self.print_non_empty_input_prompt(prompt);
-        }
-    }
-
-    fn print_non_empty_input_prompt(&self, prompt: String) {
-        match self.input_cusror_index.cmp(&self.input.len()) {
-            std::cmp::Ordering::Equal => {
-                println!("{} {}{}", prompt, self.input.dimmed(), "┃".bold().white(),);
-            }
-            std::cmp::Ordering::Less => {
-                let copy = self.input.clone();
-                let (before_curs, after_curs) = copy.split_at(self.input_cusror_index);
-
-                println!(
-                    "{} {}{}{}",
-                    prompt,
-                    before_curs.dimmed(),
-                    "┃".bold().white(),
-                    after_curs.dimmed()
-                );
-            }
-
-            std::cmp::Ordering::Greater => (),
-        }
-    }
-
-    fn check_valid_cmd(&self) -> Result<Vec<String>, MismatchedQuotes> {
-        if self.completion_enabled {
-            if let Some(cmd) = &self.completion_match {
-                return shellwords::split(cmd);
-            }
-        }
-        shellwords::split(&self.input)
-    }
-
-    /// Create a RunCommand pane with input_cmd if valid
-    fn run_command(&mut self, input_cmd: String) {
+        // No floating panes exist, launch Claude
         let cwd = self.current_cwd.clone();
-        // parse command + params and validate shell compliant
-        let command = match shellwords::split(&input_cmd) {
-            Ok(cmd) => Some(cmd),
-            Err(_) => None,
-        };
 
-        if command.is_some() {
-            // get the shell args from config
-            if let Some(shell) = self.userspace_configuration.get("shell") {
-                if let Some(shell_flag) = self.userspace_configuration.get("shell_flag") {
-                    // e.g. "zsh"
-                    let zsh_cmd = shell.to_string();
-                    let mut exec = PathBuf::new();
-                    exec.push(zsh_cmd);
-                    // // e.g. "-ic"
-                    let zsh_args = vec![shell_flag.to_owned(), input_cmd.to_owned()];
-                    if self.embedded {
-                        open_command_pane(
-                            CommandToRun {
-                                path: exec,
-                                args: zsh_args,
-                                cwd,
-                            },
-                            BTreeMap::new(),
-                        );
-                    } else {
-                        open_command_pane_floating(
-                            CommandToRun {
-                                path: exec,
-                                args: zsh_args,
-                                cwd,
-                            },
-                            None,
-                            BTreeMap::new(),
-                        );
-                    }
+        // get the shell args from config
+        if let Some(shell) = self.userspace_configuration.get("shell") {
+            if let Some(shell_flag) = self.userspace_configuration.get("shell_flag") {
+                let shell_cmd = shell.to_string();
+                let mut exec = PathBuf::new();
+                exec.push(shell_cmd);
 
-                    self.input = String::default();
-                    close_plugin_pane(get_plugin_ids().plugin_id);
+                let shell_args = vec![shell_flag.to_owned(), self.app_command.clone()];
+
+                if self.embedded {
+                    open_command_pane(
+                        CommandToRun {
+                            path: exec,
+                            args: shell_args,
+                            cwd,
+                        },
+                        BTreeMap::new(),
+                    );
+                } else {
+                    open_command_pane_floating(
+                        CommandToRun {
+                            path: exec,
+                            args: shell_args,
+                            cwd,
+                        },
+                        None,
+                        BTreeMap::new(),
+                    );
                 }
+
+                close_plugin_pane(get_plugin_ids().plugin_id);
             }
         }
+    }
+
+    /// Renamed for clarity
+    fn launch_app(&mut self) {
+        self.launch_or_toggle_app();
     }
 }
 
@@ -259,6 +113,20 @@ impl ZellijPlugin for State {
                 self.embedded = true;
             }
         }
+
+        // load app_command from config, default to "claude"
+        self.app_command = self
+            .userspace_configuration
+            .get("app_command")
+            .cloned()
+            .unwrap_or_else(|| "claude".to_string());
+
+        // load auto_launch from config, default to true
+        self.auto_launch = self
+            .userspace_configuration
+            .get("auto_launch")
+            .map(|v| v == "true")
+            .unwrap_or(true);
 
         // Permission
         // - ReadApplicationState => for Tab and Pane update
@@ -276,37 +144,6 @@ impl ZellijPlugin for State {
             EventType::Key,
         ]);
 
-        if let Some(global_completions) = self.userspace_configuration.get("global_completion") {
-            for line in global_completions.lines() {
-                // ignore commented lines starting with '#'
-                // or empty line
-                if !line.trim_start().starts_with('#') && !line.trim_start().is_empty() {
-                    if !self.completion_enabled {
-                        self.completion_enabled = true;
-                    }
-                    self.completion.push(line.trim_start().to_string());
-                }
-            }
-        }
-
-        // File .ghost must exist in the current path (zellij cwd dir is mounted as /host)
-        // NOTE: /host is the cwd of where the zellij session started
-        //       and not the current cwd of the pane itself
-        let filename = "/host/.ghost".to_owned();
-        if let Ok(lines) = read_lines(filename) {
-            // Consumes the iterator, returns an (Optional) String
-            for cmd in lines.map_while(Result::ok) {
-                // ignore commented lines starting with '#'
-                // or empty line
-                if !cmd.trim_start().starts_with('#') && !cmd.trim_start().is_empty() {
-                    if !self.completion_enabled {
-                        self.completion_enabled = true;
-                    }
-                    self.completion.push(cmd);
-                }
-            }
-        }
-
         // get current cwd from plugin api
         self.current_cwd = Some(get_plugin_ids().initial_cwd);
 
@@ -316,112 +153,80 @@ impl ZellijPlugin for State {
     fn update(&mut self, event: Event) -> bool {
         let mut should_render = false;
 
-        if let Event::Key(key) = event {
-            should_render = self.handle_key_event(key);
-        };
+        match event {
+            Event::Key(key) => {
+                should_render = self.handle_key_event(key);
+            }
+            Event::PaneUpdate(pane_manifest) => {
+                // Track all panes to detect if our launched pane still exists
+                // panes is a HashMap<usize, Vec<PaneInfo>>, so we need to flatten it
+                self.all_panes = pane_manifest
+                    .panes
+                    .values()
+                    .flat_map(|v| v.iter())
+                    .cloned()
+                    .collect();
+                should_render = false;
+            }
+            _ => {}
+        }
 
         should_render
     }
 
-    fn render(&mut self, rows: usize, cols: usize) {
+    fn render(&mut self, _rows: usize, _cols: usize) {
         // get the shell args from config
         if !self.userspace_configuration.contains_key("shell")
-            && !self.userspace_configuration.contains_key("shell_flag")
+            || !self.userspace_configuration.contains_key("shell_flag")
         {
-            println!("{}", color_bold(RED, "Error 'shell' (zsh|fish|bash)  and 'shell_flag' (e.g '-ic') are required configuration"));
+            println!(
+                "{}",
+                color_bold(
+                    RED,
+                    "Error: 'shell' (zsh|fish|bash) and 'shell_flag' (e.g '-ic') are required configuration"
+                )
+            );
             return;
         }
 
-        let debug = self.userspace_configuration.get("debug");
-        // count keep tracks of lines printed
-        // 4 lines for CWD and keybinding views
-        let mut count = 4;
-
-        // validation info view
-        let res = self.check_valid_cmd();
-        match res {
-            Ok(_) => {
-                println!();
-            }
-            Err(_) => println!("{}", color_bold(RED, "Invalid Command")),
-        }
-        count += 1;
-
-        // prompt view
-        if rows < 5 {
-            // disable competion
-            self.completion_enabled = false;
-            self.print_prompt(rows, cols);
-            return; // no more UI
-        }
-        if rows < 10 {
-            // disable competion
-            self.completion_enabled = false;
+        // Auto-launch if enabled and not yet launched
+        if self.auto_launch && !self.has_launched {
+            self.launch_app();
+            return;
         }
 
-        self.print_prompt(rows, cols);
-        count += 1;
-
-        // completion fuzzy finder
-        if self.completion_enabled {
-            if let Some(m) = &self.completion_match {
-                println!(" $ {}", m);
-                println!();
-
-                count += 2;
-            } else {
-                println!(" $ {}", "Matched command".dimmed());
-                println!();
-                count += 2;
-            }
-            println!(" Available completion: ");
-
-            count += 1;
-            for l in self.completion.iter() {
-                if self.fz_matcher.fuzzy_match(l, &self.input).is_some() {
-                    // limits display of completion
-                    // based on available rows in pane
-                    // with arbitrary buffer for safety
-                    if count >= rows - 4 {
-                        println!(" - {}", "...".dimmed());
-                        break;
-                    }
-                    println!(" - {}", l.dimmed());
-                    count += 1;
-                }
-            }
-        }
-
-        // current dir view
-        if let Some(plugin_cwd) = self.userspace_configuration.get("exec_cwd") {
-            println!();
-            println!(
-                " {}: {}",
-                color_bold(WHITE, "exec_cwd"),
-                plugin_cwd.blue().bold()
-            );
-        }
-
-        // Key binding view
         println!();
         println!(
-            "  <{}> <{}> Close Plugin <{}> Toggle Completion on/off",
+            " {} {}",
+            "Ghost Launcher".cyan().bold(),
+            format!("({})", self.app_command).dimmed()
+        );
+        println!();
+        println!();
+        println!(" Press {} to launch {}",
+            color_bold(WHITE, "Enter"),
+            self.app_command.cyan().bold()
+        );
+        println!();
+        println!(
+            " Press {} or {} to close",
             color_bold(WHITE, "Esc"),
-            color_bold(WHITE, "Ctrl+c"),
-            color_bold(WHITE, "Ctrl x"),
+            color_bold(WHITE, "Ctrl+c")
         );
 
-        if debug.is_some_and(|x| x == "true") {
-            println!("input: {}", self.input);
-
-            println!("Cursor: {}", self.input_cusror_index);
-            println!("len: {}", self.input.len());
-
+        // Debug view
+        if self
+            .userspace_configuration
+            .get("debug")
+            .is_some_and(|x| x == "true")
+        {
+            println!();
             println!(
                 "{} {:#?}",
                 color_bold(GREEN, "Runtime configuration:"),
                 self.userspace_configuration
             );
+            println!("Current CWD: {:?}", self.current_cwd);
         }
     }
 }
@@ -437,15 +242,4 @@ pub const ORANGE: u8 = 166;
 
 fn color_bold(color: u8, text: &str) -> String {
     format!("{}", Style::new().fg(Fixed(color)).bold().paint(text))
-}
-
-// src: https://doc.rust-lang.org/rust-by-example/std_misc/file/read_lines.html
-// The output is wrapped in a Result to allow matching on errors
-// Returns an Iterator to the Reader of the lines of the file.
-fn read_lines<P>(filename: P) -> io::Result<io::Lines<io::BufReader<File>>>
-where
-    P: AsRef<Path>,
-{
-    let file = File::open(filename)?;
-    Ok(io::BufReader::new(file).lines())
 }

@@ -14,11 +14,12 @@ layout {
                         floating true
                         shell "zsh"
                         shell_flag "-ic"
+                        app_command "claude"
 
                         ghost_launcher "GhostLauncher"
                         debug false
                         // embedded true
-                        
+
                     }
                 }
             }

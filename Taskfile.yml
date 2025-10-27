@@ -1,0 +1,46 @@
+version: '3'
+
+tasks:
+  default:
+    desc: Build, install, and reload Ghost plugin in Zellij
+    cmds:
+      - task: build
+      - task: install
+      - task: reload
+
+  build:
+    desc: Build Ghost plugin in release mode
+    cmds:
+      - ~/.cargo/bin/cargo build --target wasm32-wasip1 --release
+    sources:
+      - src/**/*.rs
+      - Cargo.toml
+      - Cargo.lock
+    generates:
+      - target/wasm32-wasip1/release/ghost.wasm
+
+  install:
+    desc: Copy built wasm to Zellij plugins directory
+    cmds:
+      - cp target/wasm32-wasip1/release/ghost.wasm ~/.config/zellij/plugins/ghost.wasm
+    deps:
+      - build
+
+  reload:
+    desc: Reload Ghost plugin in Zellij
+    cmds:
+      - zellij action start-or-reload-plugin --configuration "shell=fish,shell_flag=-c,app_command=claude,auto_launch=true" file:~/.config/zellij/plugins/ghost.wasm
+    deps:
+      - install
+
+  clean:
+    desc: Clean build artifacts
+    cmds:
+      - ~/.cargo/bin/cargo clean
+
+  dev:
+    desc: Build and install in debug mode (faster compilation)
+    cmds:
+      - ~/.cargo/bin/cargo build --target wasm32-wasip1
+      - cp target/wasm32-wasip1/debug/ghost.wasm ~/.config/zellij/plugins/ghost.wasm
+      - zellij action start-or-reload-plugin --configuration "shell=fish,shell_flag=-c,app_command=claude,auto_launch=true" file:~/.config/zellij/plugins/ghost.wasm
