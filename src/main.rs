@@ -24,6 +24,7 @@ struct State {
     has_launched: bool,
     singleton: bool,
     all_panes: Vec<PaneInfo>,
+    panes_loaded: bool,
 }
 
 impl State {
@@ -361,7 +362,8 @@ impl ZellijPlugin for State {
                     .flat_map(|v| v.iter())
                     .cloned()
                     .collect();
-                should_render = false;
+                self.panes_loaded = true;
+                should_render = true; // Re-render after panes loaded
             }
             _ => {}
         }
@@ -380,6 +382,14 @@ impl ZellijPlugin for State {
 
         // Standalone mode: auto-execute app_command if set
         if !self.app_command.is_empty() && !self.has_launched {
+            // In singleton mode, wait for panes to load before checking
+            if self.singleton && !self.panes_loaded {
+                // Show waiting message
+                println!();
+                println!(" Loading...");
+                return;
+            }
+
             self.has_launched = true;
 
             // Singleton mode: toggle existing pane if found
