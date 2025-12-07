@@ -20,6 +20,8 @@ struct State {
     completion_match: Option<String>,
     fz_matcher: SkimMatcherV2,
     current_cwd: Option<PathBuf>,
+    app_command: String,
+    has_launched: bool,
 }
 
 impl State {
@@ -260,6 +262,13 @@ impl ZellijPlugin for State {
             }
         }
 
+        // load app_command from config (standalone mode)
+        self.app_command = self
+            .userspace_configuration
+            .get("app_command")
+            .cloned()
+            .unwrap_or_default();
+
         // Permission
         // - ReadApplicationState => for Tab and Pane update
         // - RunCommands => to run floating command terminal
@@ -329,6 +338,13 @@ impl ZellijPlugin for State {
             && !self.userspace_configuration.contains_key("shell_flag")
         {
             println!("{}", color_bold(RED, "Error 'shell' (zsh|fish|bash)  and 'shell_flag' (e.g '-ic') are required configuration"));
+            return;
+        }
+
+        // Standalone mode: auto-execute app_command if set
+        if !self.app_command.is_empty() && !self.has_launched {
+            self.has_launched = true;
+            self.run_command(self.app_command.clone());
             return;
         }
 
