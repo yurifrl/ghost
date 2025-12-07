@@ -22,9 +22,28 @@ struct State {
     current_cwd: Option<PathBuf>,
     app_command: String,
     has_launched: bool,
+    singleton: bool,
+    all_panes: Vec<PaneInfo>,
 }
 
 impl State {
+    /// Find command pane by searching for app_command in pane titles
+    fn find_command_pane(&self) -> Option<u32> {
+        if self.app_command.is_empty() {
+            return None;
+        }
+
+        let my_id = get_plugin_ids().plugin_id;
+        self.all_panes
+            .iter()
+            .find(|p| {
+                p.is_floating
+                    && p.id != my_id
+                    && p.title.to_lowercase().contains(&self.app_command.to_lowercase())
+            })
+            .map(|p| p.id)
+    }
+
     fn handle_key_event(&mut self, key: KeyWithModifier) -> bool {
         let mut should_render = true;
         match key.bare_key {
@@ -269,6 +288,11 @@ impl ZellijPlugin for State {
             .cloned()
             .unwrap_or_default();
 
+        // load singleton mode (toggle instead of recreate)
+        if let Some(singleton) = self.userspace_configuration.get("singleton") {
+            self.singleton = singleton == "true";
+        }
+
         // Permission
         // - ReadApplicationState => for Tab and Pane update
         // - RunCommands => to run floating command terminal
@@ -325,9 +349,22 @@ impl ZellijPlugin for State {
     fn update(&mut self, event: Event) -> bool {
         let mut should_render = false;
 
-        if let Event::Key(key) = event {
-            should_render = self.handle_key_event(key);
-        };
+        match event {
+            Event::Key(key) => {
+                should_render = self.handle_key_event(key);
+            }
+            Event::PaneUpdate(pane_manifest) => {
+                // Track all panes for singleton mode toggle detection
+                self.all_panes = pane_manifest
+                    .panes
+                    .values()
+                    .flat_map(|v| v.iter())
+                    .cloned()
+                    .collect();
+                should_render = false;
+            }
+            _ => {}
+        }
 
         should_render
     }
@@ -344,6 +381,18 @@ impl ZellijPlugin for State {
         // Standalone mode: auto-execute app_command if set
         if !self.app_command.is_empty() && !self.has_launched {
             self.has_launched = true;
+
+            // Singleton mode: toggle existing pane if found
+            if self.singleton {
+                if let Some(pane_id) = self.find_command_pane() {
+                    // Found existing pane - hide it (toggle off)
+                    hide_pane_with_id(PaneId::Terminal(pane_id));
+                    close_plugin_pane(get_plugin_ids().plugin_id);
+                    return;
+                }
+            }
+
+            // No pane found or not singleton - launch new command
             self.run_command(self.app_command.clone());
             return;
         }
