@@ -25,6 +25,7 @@ struct State {
     singleton: bool,
     all_panes: Vec<PaneInfo>,
     panes_loaded: bool,
+    launched_pane_id: Option<u32>,
 }
 
 impl State {
@@ -384,7 +385,6 @@ impl ZellijPlugin for State {
         if !self.app_command.is_empty() && !self.has_launched {
             // In singleton mode, wait for panes to load before checking
             if self.singleton && !self.panes_loaded {
-                // Show waiting message
                 println!();
                 println!(" Loading...");
                 return;
@@ -392,17 +392,17 @@ impl ZellijPlugin for State {
 
             self.has_launched = true;
 
-            // Singleton mode: toggle existing pane if found
+            // Singleton mode: close pane if exists, launch if doesn't
             if self.singleton {
                 if let Some(pane_id) = self.find_command_pane() {
-                    // Found existing pane - hide it (toggle off)
-                    hide_pane_with_id(PaneId::Terminal(pane_id));
+                    // Pane exists - close it
+                    close_terminal_pane(pane_id);
                     close_plugin_pane(get_plugin_ids().plugin_id);
                     return;
                 }
             }
 
-            // No pane found or not singleton - launch new command
+            // No pane found - launch new command
             self.run_command(self.app_command.clone());
             return;
         }
